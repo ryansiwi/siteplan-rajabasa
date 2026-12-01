@@ -11,13 +11,16 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden;touch-action:pan-x pan-
 #stage{position:fixed;left:0;top:0;width:100%;height:100%;overflow:hidden;background:#e8e8e8;}
 /* #rotor sengaja dibuat sebesar diagonal layar supaya sudut layar tetap
    terisi peta saat diputar. Yang diputar adalah #rotor, bukan layarnya. */
-#rotor{position:absolute;left:50%;top:50%;transform-origin:50% 50%;transition:transform .45s linear;will-change:transform;}
+#rotor{position:absolute;left:50%;top:50%;transform-origin:50% 50%;transition:transform 1s linear;will-change:transform;}
 #map{width:100%;height:100%;background:#e8e8e8;}
 
 /* Ikon di dalam peta diputar balik (--cr) supaya tetap tegak di layar */
-.ctr{transition:transform .45s linear;transform:rotate(var(--cr,0deg));}
+.ctr{transition:transform 1s linear;transform:rotate(var(--cr,0deg));}
 .pin{transform-origin:50% 100%;}
 .leaflet-div-icon{background:transparent!important;border:none!important;}
+/* Marker meluncur mulus; durasi 1s = interval GPS */
+.leaflet-marker-icon{transition:transform 1s linear;}
+.leaflet-zoom-anim .leaflet-marker-icon{transition:none;}
 
 #ctrl{position:fixed;right:15px;bottom:15px;z-index:1000;display:flex;flex-direction:column;border-radius:14px;overflow:hidden;box-shadow:0 4px 12px rgba(0,0,0,.25);background:#fff;}
 #ctrl a{width:48px;height:48px;line-height:48px;font-size:24px;color:#333;text-decoration:none;text-align:center;border-bottom:1px solid #eaeaea;user-select:none;-webkit-user-select:none;}
@@ -26,7 +29,7 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden;touch-action:pan-x pan-
 #ctrl a.on{background:#dbeafe;}
 
 #compass{position:fixed;right:15px;top:15px;z-index:1000;width:44px;height:44px;border-radius:50%;background:#fff;box-shadow:0 4px 12px rgba(0,0,0,.25);}
-#compassInner{width:100%;height:100%;transition:transform .45s linear;}
+#compassInner{width:100%;height:100%;transition:transform 1s linear;}
 #compassInner svg{width:100%;height:100%;display:block;}
 
 #toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);
@@ -127,6 +130,13 @@ function roadFactor(road) {
 // toast berisi jarak snap sebenarnya. Kembalikan ke false setelah selesai.
 var DEBUG_SNAP_DISTANCE = false;
 
+// Versi halaman + uji offset kalibrasi. Selama DEBUG_OFFSET = true, setiap kali
+// offset berubah muncul toast "v4 | offLat=... offLon=..." (sekaligus
+// membuktikan HP memuat versi terbaru, bukan cache). Set false setelah selesai.
+var APP_VER = 'v4';
+var DEBUG_OFFSET = true;
+var lastOffLat = null, lastOffLon = null;
+
 // Notifikasi sendiri (pengganti alert, tidak memblokir navigasi berulang).
 function showToast(msg, ms) {
   var el = document.getElementById('toast');
@@ -182,6 +192,12 @@ window.addEventListener('resize', function () {
 
 var u=null, t=null, r=null, rConn=null;
 var lastDestKey = null;
+var smLat = null, smLon = null; // posisi GPS yang sudah dihaluskan
+
+function clearRoute() {
+  if (r) { map.removeLayer(r); r = null; }
+  if (rConn) { map.removeLayer(rConn); rConn = null; }
+}
 
 // ------------------------------------------------------------
 // MODE KAMERA
@@ -560,16 +576,41 @@ function pickStart(graph, lat, lon, endId, acc) {
   return best;
 }
 
-// drawRoute(a, b, c, d, w, acc)
-//   a, b = lat, lon posisi pengguna (sebelum offset)
-//   c, d = lat, lon rumah tujuan
-//   w    = (opsional) nama jalan rumah tujuan
-//   acc  = (opsional) coords.accuracy GPS dalam meter - lihat catatan di
-//          bawah fungsi ini soal mengirim argumen ke-6 ini dari Kodular.
-function drawRoute(a, b, c, d, w, acc) {
+// drawRoute(a, b, c, d, w, offLatIn, offLonIn, acc)
+//   a, b    = lat, lon posisi pengguna (sebelum offset)
+//   c, d    = lat, lon rumah tujuan
+//   w       = (opsional) nama jalan rumah tujuan
+//   offLatIn, offLonIn = (opsional) offset kalibrasi dari menu Setting Kodular
+//          (Tiny_DB1 "Lat"/"Lon"). Kalau kosong/tidak valid -> pakai
+//          offsetLat/offsetLon bawaan (mis. tamu web).
+//   acc     = (opsional, TERAKHIR) akurasi GPS dalam meter
+function drawRoute(a, b, c, d, w, offLatIn, offLonIn, acc) {
   try {
-    var latA = parseFloat(a) + offsetLat;
-    var lonA = parseFloat(b) + offsetLon;
+    var offLat = parseFloat(String(offLatIn).replace(',', '.'));
+    var offLon = parseFloat(String(offLonIn).replace(',', '.'));
+    if (isNaN(offLat)) offLat = offsetLat;
+    if (isNaN(offLon)) offLon = offsetLon;
+
+    // Offset berubah -> reset penghalusan supaya titik langsung pindah.
+    if (offLat !== lastOffLat || offLon !== lastOffLon) {
+      if (lastOffLat !== null) { smLat = null; smLon = null; }
+      lastOffLat = offLat; lastOffLon = offLon;
+      if (DEBUG_OFFSET) {
+        showToast(APP_VER + ' | offLat=' + offLat + '\noffLon=' + offLon +
+          '\n(terima: ' + offLatIn + ' , ' + offLonIn + ')', 6000);
+      }
+    }
+
+    var latA = parseFloat(a) + offLat;
+    var lonA = parseFloat(b) + offLon;
+    // Penghalusan GPS ringan; lompatan > 25 m = reset.
+    if (smLat === null || distMeters(smLat, smLon, latA, lonA) > 25) {
+      smLat = latA; smLon = lonA;
+    } else {
+      smLat += (latA - smLat) * 0.5;
+      smLon += (lonA - smLon) * 0.5;
+    }
+    latA = smLat; lonA = smLon;
     var latB = parseFloat(c);
     var lonB = parseFloat(d);
     var destRoad = (w || "").toString().trim();
@@ -577,9 +618,6 @@ function drawRoute(a, b, c, d, w, acc) {
 
     var destKey = latB + ',' + lonB;
     var isNewDest = (destKey !== lastDestKey);
-
-    if (r) map.removeLayer(r);
-    if (rConn) map.removeLayer(rConn);
 
     if (u) {
       u.setLatLng([latA, lonA]);
@@ -596,13 +634,14 @@ function drawRoute(a, b, c, d, w, acc) {
       // Di luar batas peta - jangan bentuk rute, TAPI kamera tetap ikut
       // posisi pengguna (bukan dialihkan ke rumah tujuan), supaya pengguna
       // tahu persis di mana posisinya sekarang relatif ke denah.
+      clearRoute();
       showToast("⚠️ Posisi Anda di luar area peta perumahan.");
       if (follow) map.setView([latA, lonA], NAV_ZOOM, { animate: true });
       return;
     }
 
     if (!roadGraph || !roadGraph.ids || !roadGraph.ids.length) {
-      setTimeout(function () { drawRoute(a, b, c, d, w, acc); }, 600);
+      setTimeout(function () { drawRoute(a, b, c, d, w, offLatIn, offLonIn, acc); }, 600);
       return;
     }
 
@@ -611,6 +650,7 @@ function drawRoute(a, b, c, d, w, acc) {
     var start = pickStart(roadGraph, latA, lonA, endId, accM);
 
     if (!start || start.nearestD > MAX_SNAP_DISTANCE_M) {
+      clearRoute();
       showToast("⚠️ Posisi Anda terlalu jauh dari jalan perumahan.\nDekati jalan lalu coba lagi.");
       if (follow) map.setView([latA, lonA], NAV_ZOOM, { animate: true });
       return;
@@ -624,15 +664,19 @@ function drawRoute(a, b, c, d, w, acc) {
         return [p.lat, p.lon];
       });
       sub.push([latB, lonB]);
-      rConn = L.polyline([[latA, lonA], sub[0]],
+      var connPts = [[latA, lonA], sub[0]];
+      if (rConn) rConn.setLatLngs(connPts);
+      else rConn = L.polyline(connPts,
         { color: '#666666', weight: 3, dashArray: '6,8', opacity: 0.9 }).addTo(map);
       sub.unshift([latA, lonA]);
     } else {
+      if (rConn) { map.removeLayer(rConn); rConn = null; }
       sub = [[latA, lonA], [latB, lonB]];
       notes.push("Rute lewat jalan tidak ditemukan.\nDitampilkan garis lurus.");
     }
 
-    r = L.polyline(sub, { color: '#007BFF', weight: 5, opacity: 0.8 }).addTo(map);
+    if (r) r.setLatLngs(sub);
+    else r = L.polyline(sub, { color: '#007BFF', weight: 5, opacity: 0.8 }).addTo(map);
 
     if (accM > GPS_WEAK_M) {
       notes.push("Sinyal GPS lemah (±" + Math.round(accM) + " m).\nRute mungkin kurang tepat.");
@@ -682,7 +726,7 @@ function drawRoute(a, b, c, d, w, acc) {
       applyHeading(currentHeading);
       map.setView([latA, lonA], NAV_ZOOM, { animate: false });
     } else if (follow) {
-      map.panTo([latA, lonA], { animate: true, duration: 0.5, easeLinearity: 1 });
+      map.panTo([latA, lonA], { animate: true, duration: 1, easeLinearity: 1 });
     }
   } catch (err) {
     showToast("Error drawRoute: " + err.message, 6000);
@@ -841,7 +885,7 @@ function drawRoute(a, b, c, d, w, acc) {
     var now = Date.now();
     if (!force && now - lastPush < 1000) return;
     lastPush = now;
-    drawRoute(pos.lat, pos.lon, dest.lat, dest.lon, dest.road, pos.acc);
+    drawRoute(pos.lat, pos.lon, dest.lat, dest.lon, dest.road, null, null, pos.acc);
     var d = distMeters(pos.lat + offsetLat, pos.lon + offsetLon, dest.lat, dest.lon);
     if (d < 15 && !arrived) {
       arrived = true;
