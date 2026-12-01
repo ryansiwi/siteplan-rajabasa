@@ -133,7 +133,7 @@ var DEBUG_SNAP_DISTANCE = false;
 // Versi halaman + uji offset kalibrasi. Selama DEBUG_OFFSET = true, setiap kali
 // offset berubah muncul toast "v4 | offLat=... offLon=..." (sekaligus
 // membuktikan HP memuat versi terbaru, bukan cache). Set false setelah selesai.
-var APP_VER = 'v4';
+var APP_VER = 'v5';
 var DEBUG_OFFSET = true;
 var lastOffLat = null, lastOffLon = null;
 
@@ -752,6 +752,12 @@ function drawRoute(a, b, c, d, w, offLatIn, offLonIn, acc) {
   if (!GUEST) return;
   document.body.classList.add('guest');
 
+  // Tujuan awal dari link/QR: ?k=KODE&r=BLOK%20A%20NO%20306 (atau &rumah=...).
+  // Setelah kode terverifikasi DAN data rumah termuat, rute langsung dibuat.
+  // Tamu tetap bisa mengganti tujuan lewat kolom cari seperti biasa.
+  var PRESET = (qs.get('r') || qs.get('rumah') || '').trim();
+  var presetDone = false, verified = false, dataReady = false;
+
   var $ = function (id) { return document.getElementById(id); };
   var timerEl = $('gTimer'), inputEl = $('gInput'), goEl = $('gGo'), listEl = $('gList');
   var houses = {}, houseKeys = [];
@@ -805,11 +811,13 @@ function drawRoute(a, b, c, d, w, offLatIn, offLonIn, acc) {
           if (d.menunggu_tamu) { setTimeout(function () { verify(first); }, 3000); return; }
           deadline = Date.now() + Number(d.sisa_detik) * 1000;
           if (first) {
+            verified = true;
             hideOverlay();
             tickT = setInterval(render, 1000);
             syncT = setInterval(function () { verify(false); }, 30000);
           }
           render();
+          tryPreset();
         } else if (d.sibuk) {
           if (tries < 5) setTimeout(function () { verify(first, tries + 1); }, 1500);
           else if (first) showOverlay('Server sibuk', 'Silakan coba lagi sebentar.', 'Coba lagi', function () { verify(true); });
@@ -841,7 +849,23 @@ function drawRoute(a, b, c, d, w, offLatIn, offLonIn, acc) {
       inputEl.disabled = false; goEl.disabled = false;
       inputEl.placeholder = 'Nomor rumah (Misal: 306)';
     }
+    dataReady = true;
+    tryPreset();
   };
+
+  // Pilih otomatis rumah dari parameter &r= (sekali saja).
+  function tryPreset() {
+    if (!PRESET || presetDone || expired || !verified || !dataReady) return;
+    presetDone = true;
+    var q = normQ(PRESET);
+    var name = houses[q] ? q : null;
+    if (!name) {
+      var m = houseKeys.filter(function (k) { return k.indexOf(q) !== -1; });
+      if (m.length === 1) name = m[0];
+    }
+    if (name) { inputEl.value = name; choose(name); }
+    else showToast('⚠️ Rumah tujuan "' + PRESET + '" tidak ditemukan.\nCari manual lewat kolom di atas.', 5000);
+  }
   if (roadGraph) window.onDataReady();
 
   // ---------- Pencarian ----------
@@ -924,7 +948,9 @@ function drawRoute(a, b, c, d, w, offLatIn, offLonIn, acc) {
     };
     var DOE = window.DeviceOrientationEvent;
     if (DOE && typeof DOE.requestPermission === 'function') {   // iOS: wajib dari sentuhan pengguna
-      DOE.requestPermission().then(function (s) { if (s === 'granted') bind(); }).catch(function () {});
+      // Tanpa sentuhan (mis. tujuan otomatis dari QR) iOS menolak; compassOn
+      // dikembalikan false supaya ditekan "Cari" nanti dicoba lagi.
+      DOE.requestPermission().then(function (s) { if (s === 'granted') bind(); else compassOn = false; }).catch(function () { compassOn = false; });
     } else bind();
   }
 })();
