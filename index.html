@@ -133,7 +133,7 @@ var DEBUG_SNAP_DISTANCE = false;
 // Versi halaman + uji offset kalibrasi. Selama DEBUG_OFFSET = true, setiap kali
 // offset berubah muncul toast "v4 | offLat=... offLon=..." (sekaligus
 // membuktikan HP memuat versi terbaru, bukan cache). Set false setelah selesai.
-var APP_VER = 'v5';
+var APP_VER = 'v6';
 var DEBUG_OFFSET = true;
 var lastOffLat = null, lastOffLon = null;
 
@@ -184,6 +184,7 @@ var siteBounds = L.latLngBounds(bounds); // dipakai HANYA untuk cek "masih di ar
 var map=L.map('map',{zoomControl:false,attributionControl:false,dragging:false,touchZoom:'center',scrollWheelZoom:'center',doubleClickZoom:'center'});
 L.imageOverlay('https://raw.githubusercontent.com/ryansiwi/siteplan-rajabasa/main/Site_Plan.png',bounds).addTo(map);
 map.fitBounds(bounds);
+map.setMinZoom(16); // pada zoom 16 seluruh denah sudah muat di layar HP; naikkan ke 18 bila ingin lebih rapat
 
 window.addEventListener('resize', function () {
   sizeRotor();
@@ -191,6 +192,9 @@ window.addEventListener('resize', function () {
 });
 
 var u=null, t=null, r=null, rConn=null;
+var userOutside = false;     // posisi pengguna sedang di luar area peta
+var outsideFocusKey = null;  // supaya fokus ke rumah hanya sekali, bukan tiap detik
+var markerKey = null;        // supaya marker tujuan tidak dibuat ulang tiap detik
 var lastDestKey = null;
 var smLat = null, smLon = null; // posisi GPS yang sudah dihaluskan
 
@@ -238,6 +242,15 @@ function setFollow(on) {
 }
 setFollow(true);
 
+// Mode bebas: titik tengah peta tidak boleh keluar dari denah
+map.on('moveend', function () {
+  if (follow) return;
+  var c = map.getCenter();
+  var lat = Math.min(Math.max(c.lat, siteBounds.getSouth()), siteBounds.getNorth());
+  var lng = Math.min(Math.max(c.lng, siteBounds.getWest()), siteBounds.getEast());
+  if (lat !== c.lat || lng !== c.lng) map.panTo([lat, lng]);
+});
+
 document.getElementById('btnTarget').onclick = function (e) {
   e.preventDefault();
   if (!t) { showToast("⚠️ Rumah tujuan belum dipilih!"); return; }
@@ -247,6 +260,7 @@ document.getElementById('btnTarget').onclick = function (e) {
 };
 document.getElementById('btnUser').onclick = function (e) {
   e.preventDefault();
+  if (userOutside) { showToast("⚠️ Anda berada di luar area peta perumahan."); return; }
   if (!u) { showToast("⚠️ Lokasi Anda belum terdeteksi!"); return; }
   setFollow(true);
   applyHeading(currentHeading);
@@ -619,25 +633,45 @@ function drawRoute(a, b, c, d, w, offLatIn, offLonIn, acc) {
     var destKey = latB + ',' + lonB;
     var isNewDest = (destKey !== lastDestKey);
 
-    if (u) {
-      u.setLatLng([latA, lonA]);
-    } else {
-      u = L.marker([latA, lonA], { icon: userIcon, zIndexOffset: 1000 }).addTo(map).bindPopup('Posisi Anda');
+        var inside = siteBounds.contains([latA, lonA]);
+
+    // Penanda pengguna hanya digambar bila di dalam denah
+    if (inside) {
+      if (u) {
+        u.setLatLng([latA, lonA]);
+      } else {
+        u = L.marker([latA, lonA], { icon: userIcon, zIndexOffset: 1000 }).addTo(map).bindPopup('Posisi Anda');
+      }
+    } else if (u) {
+      map.removeLayer(u); u = null;
     }
 
-    if (isNewDest) {
+    if (destKey !== markerKey) {
+      markerKey = destKey;
       if (t) map.removeLayer(t);
       t = L.marker([latB, lonB], { icon: destIcon }).addTo(map).bindPopup('Rumah Tujuan');
     }
 
-    if (!siteBounds.contains([latA, lonA])) {
-      // Di luar batas peta - jangan bentuk rute, TAPI kamera tetap ikut
-      // posisi pengguna (bukan dialihkan ke rumah tujuan), supaya pengguna
-      // tahu persis di mana posisinya sekarang relatif ke denah.
+    if (!inside) {
+      // Di luar denah: tanpa rute, kamera fokus ke RUMAH TUJUAN dan terkunci di area peta.
       clearRoute();
-      showToast("⚠️ Posisi Anda di luar area peta perumahan.");
-      if (follow) map.setView([latA, lonA], NAV_ZOOM, { animate: true });
+      if (!userOutside) showToast("⚠️ Posisi Anda di luar area peta perumahan.\nPeta difokuskan ke rumah tujuan.", 5000);
+      userOutside = true;
+      if (outsideFocusKey !== destKey) {
+        outsideFocusKey = destKey;
+        setFollow(false);      // mode bebas + kunci batas
+        applyHeading(0);       // menghadap utara
+        map.setView([latB, lonB], 18, { animate: true });
+      }
       return;
+    }
+
+    // Kembali masuk area: aktifkan lagi mode ikut-posisi
+    if (userOutside) {
+      userOutside = false;
+      outsideFocusKey = null;
+      lastDestKey = null;
+      isNewDest = true;   // memicu setFollow(true) + kamera ke posisi pengguna di bagian KAMERA
     }
 
     if (!roadGraph || !roadGraph.ids || !roadGraph.ids.length) {
