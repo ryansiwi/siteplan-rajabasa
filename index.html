@@ -134,7 +134,7 @@ var DEBUG_SNAP_DISTANCE = false;
 // offset berubah muncul toast "v4 | offLat=... offLon=..." (sekaligus
 // membuktikan HP memuat versi terbaru, bukan cache). Set false setelah selesai.
 var APP_VER = 'v6';
-var DEBUG_OFFSET = true;
+var DEBUG_OFFSET = false; // Set true untuk memunculkan alert pengaturan koordinat yang digunakan
 var lastOffLat = null, lastOffLon = null;
 
 // Notifikasi sendiri (pengganti alert, tidak memblokir navigasi berulang).
@@ -184,7 +184,7 @@ var siteBounds = L.latLngBounds(bounds); // dipakai HANYA untuk cek "masih di ar
 var map=L.map('map',{zoomControl:false,attributionControl:false,dragging:false,touchZoom:'center',scrollWheelZoom:'center',doubleClickZoom:'center'});
 L.imageOverlay('https://raw.githubusercontent.com/ryansiwi/siteplan-rajabasa/main/Site_Plan.png',bounds).addTo(map);
 map.fitBounds(bounds);
-map.setMinZoom(16); // pada zoom 16 seluruh denah sudah muat di layar HP; naikkan ke 18 bila ingin lebih rapat
+map.setMinZoom(17); // pada zoom 17 seluruh denah sudah muat di layar HP; naikkan ke 18 bila ingin lebih rapat
 
 window.addEventListener('resize', function () {
   sizeRotor();
