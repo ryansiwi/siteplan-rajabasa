@@ -769,6 +769,77 @@ function drawRoute(a, b, c, d, w, offLatIn, offLonIn, acc) {
 }
 
 // ============================================================
+// PENCATATAN JEJAK (dipakai tamu web dan aplikasi)
+// ============================================================
+// Kirim bila sudah >= 7 detik DAN bergerak >= 4 m, atau tiap 60 detik saat diam
+function bolehKirim(st, lat, lon) {
+  var now = Date.now();
+  if (st.t) {
+    if (now - st.t < 7000) return false;
+    if (now - st.t < 60000 && distMeters(st.lat, st.lon, lat, lon) < 4) return false;
+  }
+  st.t = now; st.lat = lat; st.lon = lon;
+  return true;
+}
+function kirimTitik(kode, sesi, rumah, lat, lon, acc) {
+  try {
+    fetch(SCRIPT_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ target: 'lokasi', kode: kode, sesi: sesi, rumah: rumah,
+        lat: +lat.toFixed(7), lon: +lon.toFixed(7), acc: Math.round(acc || 0) })
+    }).catch(function () {});
+  } catch (e) {}
+}
+
+// ============================================================
+// MODE APLIKASI (Home_Tamu di Kodular)
+//   Aplikasi memanggil setTamu(kode, idPerangkat, nomorRumah) sebelum drawRoute.
+// ============================================================
+(function () {
+  if (/[?&](k|kode)=/.test(location.search)) return;   // tamu web punya alurnya sendiri
+  var st = null;
+
+  function verifikasi(s) {
+    if (s.sibuk || s.ditolak || Date.now() < s.cekLagi) return;
+    s.sibuk = true;
+    fetch(SCRIPT_URL + '?action=cekKodeTamu&kode=' + encodeURIComponent(s.kode) +
+          '&sesi=' + encodeURIComponent(s.sesi), { cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        s.sibuk = false;
+        if (d.status === 'success') {
+          if (!s.aktif) showToast('📍 Demi keamanan, rute Anda dicatat selama di area perumahan.', 5000);
+          s.aktif = true;
+          s.habis = Date.now() + Number(d.sisa_detik) * 1000;
+          s.cekLagi = s.habis;
+        } else if (d.sibuk) {
+          s.cekLagi = Date.now() + 5000;
+        } else {
+          s.ditolak = true; s.aktif = false;
+          showToast('⚠️ ' + d.message, 6000);
+        }
+      })
+      .catch(function () { s.sibuk = false; s.cekLagi = Date.now() + 10000; });
+  }
+
+  window.setTamu = function (kode, idPerangkat, rumah) {
+    kode = String(kode || '').trim();
+    idPerangkat = String(idPerangkat || '').trim();
+    if (!kode || !idPerangkat) { st = null; return; }
+    var sesi = 'app-' + idPerangkat;
+    if (!st || st.kode !== kode || st.sesi !== sesi) st = { kode: kode, sesi: sesi, cekLagi: 0 };
+    st.rumah = String(rumah || '').trim();
+    verifikasi(st);
+  };
+
+  window.onTrackPoint = function (lat, lon, acc) {
+    if (!st || !st.aktif || Date.now() > st.habis) return;
+    if (bolehKirim(st, lat, lon)) kirimTitik(st.kode, st.sesi, st.rumah, lat, lon, acc);
+  };
+})();
+
+// ============================================================
 // MODE TAMU WEB
 //   Aktif HANYA jika URL berisi ?k=KODE (atau ?kode=KODE).
 //   Tanpa parameter itu, halaman ini berperilaku persis seperti
@@ -792,8 +863,7 @@ function drawRoute(a, b, c, d, w, offLatIn, offLonIn, acc) {
   // Tamu tetap bisa mengganti tujuan lewat kolom cari seperti biasa.
   var PRESET = (qs.get('r') || qs.get('rumah') || '').trim();
   var presetDone = false, verified = false, dataReady = false, consented = false;
-  var LOG_INTERVAL_MS = 7000;    // satu titik tiap 7 detik; ubah bila perlu
-  var lastSend = 0;
+  var jejak = {};
 
   // ID sesi per kode & per browser (disimpan di localStorage supaya tetap sama saat halaman dibuka ulang)
   var SESI = (function () {
@@ -933,17 +1003,7 @@ function drawRoute(a, b, c, d, w, offLatIn, offLonIn, acc) {
   // Dipanggil drawRoute() hanya bila posisi di dalam denah.
   window.onTrackPoint = function (lat, lon, acc) {
     if (!consented || !verified || expired) return;
-    var now = Date.now();
-    if (now - lastSend < LOG_INTERVAL_MS) return;
-    lastSend = now;
-    try {
-      fetch(SCRIPT_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ target: 'lokasi', kode: GUEST, sesi: SESI,
-          rumah: dest ? dest.name : '', lat: +lat.toFixed(7), lon: +lon.toFixed(7), acc: Math.round(acc || 0) }),
-      }).catch(function () {});
-    } catch (e) {}
+    if (bolehKirim(jejak, lat, lon)) kirimTitik(GUEST, SESI, dest ? dest.name : '', lat, lon, acc);
   };
 
   // ---------- Pencarian ----------
