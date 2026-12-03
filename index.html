@@ -942,7 +942,6 @@ function drawRoute(a, b, c, d, w, offLatIn, offLonIn, acc) {
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
         body: JSON.stringify({ target: 'lokasi', kode: GUEST, sesi: SESI,
           rumah: dest ? dest.name : '', lat: +lat.toFixed(7), lon: +lon.toFixed(7), acc: Math.round(acc || 0) }),
-        keepalive: true
       }).catch(function () {});
     } catch (e) {}
   };
