@@ -184,7 +184,7 @@ var siteBounds = L.latLngBounds(bounds); // dipakai HANYA untuk cek "masih di ar
 var map=L.map('map',{zoomControl:false,attributionControl:false,dragging:false,touchZoom:'center',scrollWheelZoom:'center',doubleClickZoom:'center'});
 L.imageOverlay('https://raw.githubusercontent.com/ryansiwi/siteplan-rajabasa/main/Site_Plan.png',bounds).addTo(map);
 map.fitBounds(bounds);
-map.setMinZoom(16); // pada zoom 16 seluruh denah sudah muat di layar HP; naikkan ke 18 bila ingin lebih rapat
+map.setMinZoom(18); // pada zoom 18 seluruh denah sudah muat di layar HP; naikkan ke 18 bila ingin lebih rapat
 
 window.addEventListener('resize', function () {
   sizeRotor();
