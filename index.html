@@ -792,7 +792,7 @@ function drawRoute(a, b, c, d, w, offLatIn, offLonIn, acc) {
   // Tamu tetap bisa mengganti tujuan lewat kolom cari seperti biasa.
   var PRESET = (qs.get('r') || qs.get('rumah') || '').trim();
   var presetDone = false, verified = false, dataReady = false, consented = false;
-  var LOG_INTERVAL_MS = 30000;   // satu titik tiap 30 detik; ubah bila perlu
+  var LOG_INTERVAL_MS = 7000;    // satu titik tiap 7 detik; ubah bila perlu
   var lastSend = 0;
 
   // ID sesi per kode & per browser (disimpan di localStorage supaya tetap sama saat halaman dibuka ulang)
