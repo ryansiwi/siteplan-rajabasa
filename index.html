@@ -633,7 +633,8 @@ function drawRoute(a, b, c, d, w, offLatIn, offLonIn, acc) {
     var destKey = latB + ',' + lonB;
     var isNewDest = (destKey !== lastDestKey);
 
-        var inside = siteBounds.contains([latA, lonA]);
+    var inside = siteBounds.contains([latA, lonA]);
+    if (inside && window.onTrackPoint) window.onTrackPoint(latA, lonA, accM); // hook jejak (hanya ada di mode tamu)
 
     // Penanda pengguna hanya digambar bila di dalam denah
     if (inside) {
@@ -790,8 +791,22 @@ function drawRoute(a, b, c, d, w, offLatIn, offLonIn, acc) {
   // Setelah kode terverifikasi DAN data rumah termuat, rute langsung dibuat.
   // Tamu tetap bisa mengganti tujuan lewat kolom cari seperti biasa.
   var PRESET = (qs.get('r') || qs.get('rumah') || '').trim();
-  var presetDone = false, verified = false, dataReady = false;
+  var presetDone = false, verified = false, dataReady = false, consented = false;
+  var LOG_INTERVAL_MS = 30000;   // satu titik tiap 30 detik; ubah bila perlu
+  var lastSend = 0;
 
+  // ID sesi per kode & per browser (disimpan di localStorage supaya tetap sama saat halaman dibuka ulang)
+  var SESI = (function () {
+    var k = 'rr_s_' + GUEST, v = null;
+    try { v = localStorage.getItem(k); } catch (e) {}
+    if (!v) {
+      v = (window.crypto && crypto.randomUUID) ? crypto.randomUUID()
+        : ('s' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10));
+      try { localStorage.setItem(k, v); } catch (e) {}
+    }
+    return v;
+  })();
+   
   var $ = function (id) { return document.getElementById(id); };
   var timerEl = $('gTimer'), inputEl = $('gInput'), goEl = $('gGo'), listEl = $('gList');
   var houses = {}, houseKeys = [];
@@ -837,7 +852,7 @@ function drawRoute(a, b, c, d, w, offLatIn, offLonIn, acc) {
   // ---------- Verifikasi ke Apps Script (cekKodeTamu) ----------
   function verify(first, tries) {
     tries = tries || 0;
-    fetch(SCRIPT_URL + '?action=cekKodeTamu&kode=' + encodeURIComponent(GUEST), { cache: 'no-store' })
+    fetch(SCRIPT_URL + '?action=cekKodeTamu&kode=' + encodeURIComponent(GUEST) + '&sesi=' + encodeURIComponent(SESI), { cache: 'no-store' })
       .then(function (r) { return r.json(); })
       .then(function (d) {
         if (expired) return;
@@ -846,7 +861,7 @@ function drawRoute(a, b, c, d, w, offLatIn, offLonIn, acc) {
           deadline = Date.now() + Number(d.sisa_detik) * 1000;
           if (first) {
             verified = true;
-            hideOverlay();
+            mintaPersetujuan();
             tickT = setInterval(render, 1000);
             syncT = setInterval(function () { verify(false); }, 30000);
           }
@@ -889,7 +904,7 @@ function drawRoute(a, b, c, d, w, offLatIn, offLonIn, acc) {
 
   // Pilih otomatis rumah dari parameter &r= (sekali saja).
   function tryPreset() {
-    if (!PRESET || presetDone || expired || !verified || !dataReady) return;
+    if (!PRESET || presetDone || expired || !verified || !dataReady || !consented) return;
     presetDone = true;
     var q = normQ(PRESET);
     var name = houses[q] ? q : null;
@@ -901,6 +916,36 @@ function drawRoute(a, b, c, d, w, offLatIn, offLonIn, acc) {
     else showToast('⚠️ Rumah tujuan "' + PRESET + '" tidak ditemukan.\nCari manual lewat kolom di atas.', 5000);
   }
   if (roadGraph) window.onDataReady();
+
+     // ---------- Pemberitahuan & pencatatan jejak ----------
+  function mintaPersetujuan() {
+    var kunci = 'rr_ok_' + GUEST, sudah = false;
+    try { sudah = localStorage.getItem(kunci) === '1'; } catch (e) {}
+    if (sudah) { consented = true; hideOverlay(); tryPreset(); return; }
+    showOverlay('📍 Pemberitahuan Keamanan',
+      'Demi keamanan penghuni, rute dan posisi Anda dicatat selama memakai link ini di area Rajabasa Regency, hanya saat navigasi berjalan. Data hanya dapat dilihat pengelola perumahan dan dihapus otomatis setelah 30 hari.',
+      'Saya mengerti & lanjutkan', function () {
+        try { localStorage.setItem(kunci, '1'); } catch (e) {}
+        consented = true; hideOverlay(); tryPreset();
+      });
+  }
+
+  // Dipanggil drawRoute() hanya bila posisi di dalam denah.
+  window.onTrackPoint = function (lat, lon, acc) {
+    if (!consented || !verified || expired) return;
+    var now = Date.now();
+    if (now - lastSend < LOG_INTERVAL_MS) return;
+    lastSend = now;
+    try {
+      fetch(SCRIPT_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ target: 'lokasi', kode: GUEST, sesi: SESI,
+          rumah: dest ? dest.name : '', lat: +lat.toFixed(7), lon: +lon.toFixed(7), acc: Math.round(acc || 0) }),
+        keepalive: true
+      }).catch(function () {});
+    } catch (e) {}
+  };
 
   // ---------- Pencarian ----------
   function normQ(v) { return (v || '').toUpperCase().replace(/\s+/g, ' ').trim(); }
