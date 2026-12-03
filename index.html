@@ -634,7 +634,7 @@ function drawRoute(a, b, c, d, w, offLatIn, offLonIn, acc) {
     var isNewDest = (destKey !== lastDestKey);
 
     var inside = siteBounds.contains([latA, lonA]);
-    if (inside && window.onTrackPoint) window.onTrackPoint(latA, lonA, accM); // hook jejak (hanya ada di mode tamu)
+    if (inside && window.onTrackPoint) window.onTrackPoint(latA, lonA, accM, namaRumah(latB, lonB)); // hook jejak
 
     // Penanda pengguna hanya digambar bila di dalam denah
     if (inside) {
@@ -772,14 +772,25 @@ function drawRoute(a, b, c, d, w, offLatIn, offLonIn, acc) {
 // PENCATATAN JEJAK (dipakai tamu web dan aplikasi)
 // ============================================================
 // Kirim bila sudah >= 7 detik DAN bergerak >= 4 m, atau tiap 60 detik saat diam
-function bolehKirim(st, lat, lon) {
+function bolehKirim(st, lat, lon, rumah) {
   var now = Date.now();
-  if (st.t) {
+  var gantiTujuan = rumah !== st.tujuan;
+  if (st.t && !(gantiTujuan && now - st.t >= 5000)) {
     if (now - st.t < 7000) return false;
     if (now - st.t < 60000 && distMeters(st.lat, st.lon, lat, lon) < 4) return false;
   }
-  st.t = now; st.lat = lat; st.lon = lon;
+  st.t = now; st.lat = lat; st.lon = lon; st.tujuan = rumah;
   return true;
+}
+// Nama rumah dari koordinat tujuan yang sedang dirutekan (bukan dari isi kolom cari)
+function namaRumah(lat, lon) {
+  for (var i = 0; i < rumahData.length; i++) {
+    var o = rumahData[i];
+    if (Math.abs(o.latitude - lat) < 0.000002 && Math.abs(o.longitude - lon) < 0.000002) {
+      return (o.no_rumah || '').toString().trim().toUpperCase().replace(/\s+/g, ' ');
+    }
+  }
+  return '';
 }
 function kirimTitik(kode, sesi, rumah, lat, lon, acc) {
   try {
@@ -833,9 +844,10 @@ function kirimTitik(kode, sesi, rumah, lat, lon, acc) {
     verifikasi(st);
   };
 
-  window.onTrackPoint = function (lat, lon, acc) {
+  window.onTrackPoint = function (lat, lon, acc, tujuan) {
     if (!st || !st.aktif || Date.now() > st.habis) return;
-    if (bolehKirim(st, lat, lon)) kirimTitik(st.kode, st.sesi, st.rumah, lat, lon, acc);
+    var nama = tujuan || st.rumah;
+    if (bolehKirim(st, lat, lon, nama)) kirimTitik(st.kode, st.sesi, nama, lat, lon, acc);
   };
 })();
 
@@ -1001,9 +1013,10 @@ function kirimTitik(kode, sesi, rumah, lat, lon, acc) {
   }
 
   // Dipanggil drawRoute() hanya bila posisi di dalam denah.
-  window.onTrackPoint = function (lat, lon, acc) {
+  window.onTrackPoint = function (lat, lon, acc, tujuan) {
     if (!consented || !verified || expired) return;
-    if (bolehKirim(jejak, lat, lon)) kirimTitik(GUEST, SESI, dest ? dest.name : '', lat, lon, acc);
+    var nama = tujuan || (dest ? dest.name : '');
+    if (bolehKirim(jejak, lat, lon, nama)) kirimTitik(GUEST, SESI, nama, lat, lon, acc);
   };
 
   // ---------- Pencarian ----------
