@@ -140,7 +140,8 @@ function roadFactor(road) {
 // Set true SEMENTARA saat uji coba di lapangan
 var DEBUG_SNAP_DISTANCE = false;
 
-var APP_VER = 'v7';
+var APP_VER = 'v8';
+setTimeout(function () { showToast('Versi peta: ' + APP_VER, 4000); }, 3000);
 var DEBUG_OFFSET = false; // Set true untuk memunculkan info offset yang digunakan
 var lastOffLat = null, lastOffLon = null;
 
@@ -204,20 +205,28 @@ function cekSiap() {
 map.fitBounds(bounds);
 map.setMinZoom(17);
 
-// Susun ulang peta setiap kali ukuran layar WebViewer berubah
-var ukuranTerakhir = '';
-function pasUlang() {
-  var w = window.innerWidth, h = window.innerHeight;
+// Selama belum navigasi: periksa apakah denah benar-benar di tengah layar.
+// Kalau meleset, susun ulang. Tidak bergantung pada event resize.
+function jagaTengah() {
+  if (u || t || !follow) return;              // sedang navigasi / mode bebas
+  var el = map.getContainer();
+  var w = el.clientWidth, h = el.clientHeight;
   if (!w || !h) return;                       // masih tersembunyi
-  if (w + 'x' + h === ukuranTerakhir) return; // tidak ada perubahan
-  ukuranTerakhir = w + 'x' + h;
+  var s = map.getSize();
+  var p = map.latLngToContainerPoint(siteBounds.getCenter());
+  var meleset = s.x !== w || s.y !== h ||
+                Math.abs(p.x - w / 2) > 5 || Math.abs(p.y - h / 2) > 5;
+  if (!meleset) return;
   sizeRotor();
   map.invalidateSize({ pan: false });
-  if (!u && !t) map.fitBounds(bounds, { reset: true });            // belum navigasi
-  else if (follow && u) map.setView(u.getLatLng(), map.getZoom(), { reset: true });
+  map.fitBounds(siteBounds, { reset: true });
 }
-window.addEventListener('resize', pasUlang);
-setInterval(pasUlang, 300); // cadangan bila WebView tidak mengirim event resize
+window.addEventListener('resize', function () {
+  sizeRotor();
+  map.invalidateSize({ pan: false });
+  jagaTengah();
+});
+setInterval(jagaTengah, 500);
 
 var u=null, t=null, r=null, rConn=null;
 var userOutside = false;     // posisi pengguna sedang di luar area peta
