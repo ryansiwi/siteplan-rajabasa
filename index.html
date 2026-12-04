@@ -876,51 +876,86 @@ function kirimTitik(kode, sesi, rumah, lat, lon, acc) {
 }
 
 // ============================================================
-// MODE APLIKASI (Home_Tamu di Kodular)
-//   Aplikasi memanggil setTamu(kode, idPerangkat, nomorRumah) sebelum drawRoute.
+// QR POS  (tamu memindai QR tetap di pos: ...?pos=1)
+// Tempel di index.html TEPAT SEBELUM baris komentar:
+//   // MODE TAMU WEB
+// (ganti blok QR pos versi sebelumnya bila sudah sempat ditempel)
+//
+// Alur: minta lokasi HP -> minta kode aktif pos ke server (server
+// memeriksa lokasi, masa berlaku QR, dan mengunci kode ke HP ini)
+// -> buka mode tamu ?k=KODE&r=RUMAH.
 // ============================================================
 (function () {
-  if (/[?&](k|kode)=/.test(location.search)) return;   // tamu web punya alurnya sendiri
-  var st = null;
+  var qs = new URLSearchParams(location.search);
+  if (!qs.has('pos') || qs.get('k') || qs.get('kode')) return;
 
-  function verifikasi(s) {
-    if (s.sibuk || s.ditolak || Date.now() < s.cekLagi) return;
-    s.sibuk = true;
-    fetch(SCRIPT_URL + '?action=cekKodeTamu&kode=' + encodeURIComponent(s.kode) +
-          '&sesi=' + encodeURIComponent(s.sesi), { cache: 'no-store' })
-      .then(function (r) { return r.json(); })
-      .then(function (d) {
-        s.sibuk = false;
-        if (d.status === 'success') {
-          if (!s.aktif) showToast('📍 Demi keamanan, rute Anda dicatat selama di area perumahan.', 5000);
-          s.aktif = true;
-          s.habis = Date.now() + Number(d.sisa_detik) * 1000;
-          s.cekLagi = s.habis;
-        } else if (d.sibuk) {
-          s.cekLagi = Date.now() + 5000;
-        } else {
-          s.ditolak = true; s.aktif = false;
-          showToast('⚠️ ' + d.message, 6000);
-        }
-      })
-      .catch(function () { s.sibuk = false; s.cekLagi = Date.now() + 10000; });
+  var ov = document.createElement('div');
+  ov.style.cssText = 'position:fixed;left:0;top:0;width:100%;height:100%;z-index:10001;' +
+    'background:rgba(20,20,20,.88);display:flex;flex-direction:column;align-items:center;' +
+    'justify-content:center;font:15px/1.5 sans-serif;color:#fff;text-align:center;padding:24px;';
+  var msg = document.createElement('div');
+  var btn = document.createElement('button');
+  btn.textContent = 'Coba lagi';
+  btn.style.cssText = 'display:none;margin-top:16px;border:none;border-radius:12px;padding:11px 22px;' +
+    'background:#007BFF;color:#fff;font-size:14px;font-weight:700;';
+  ov.appendChild(msg);
+  ov.appendChild(btn);
+  document.body.appendChild(ov);
+
+  function tampil(teks, bisaUlang) {
+    msg.textContent = teks;
+    btn.style.display = bisaUlang ? 'inline-block' : 'none';
   }
 
-  window.setTamu = function (kode, idPerangkat, rumah) {
-    kode = String(kode || '').trim();
-    idPerangkat = String(idPerangkat || '').trim();
-    if (!kode || !idPerangkat) { st = null; return; }
-    var sesi = 'app-' + idPerangkat;
-    if (!st || st.kode !== kode || st.sesi !== sesi) st = { kode: kode, sesi: sesi, cekLagi: 0 };
-    st.rumah = String(rumah || '').trim();
-    verifikasi(st);
-  };
+  // ID perangkat untuk kode pos (disimpan di browser ini)
+  var sesi = null;
+  try { sesi = localStorage.getItem('rr_pos_sesi'); } catch (e) {}
+  if (!sesi) {
+    sesi = (window.crypto && crypto.randomUUID) ? crypto.randomUUID()
+         : ('s' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10));
+    try { localStorage.setItem('rr_pos_sesi', sesi); } catch (e) {}
+  }
 
-  window.onTrackPoint = function (lat, lon, acc, tujuan) {
-    if (!st || !st.aktif || Date.now() > st.habis) return;
-    var nama = tujuan || st.rumah;
-    if (bolehKirim(st, lat, lon, nama)) kirimTitik(st.kode, st.sesi, nama, lat, lon, acc);
-  };
+  function ambilLokasi(selesai) {
+    if (!navigator.geolocation) { selesai(null); return; }
+    navigator.geolocation.getCurrentPosition(
+      function (p) { selesai(p.coords); },
+      function () { selesai(null); },
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 10000 }
+    );
+  }
+
+  function minta() {
+    tampil('📍 Memeriksa lokasi Anda...\nIzinkan akses lokasi bila diminta.');
+    msg.style.whiteSpace = 'pre-line';
+    ambilLokasi(function (c) {
+      tampil('Menyiapkan akses tamu...');
+      var url = SCRIPT_URL + '?action=kodePos&sesi=' + encodeURIComponent(sesi);
+      if (c) {
+        url += '&lat=' + encodeURIComponent(c.latitude) +
+               '&lon=' + encodeURIComponent(c.longitude) +
+               '&acc=' + Math.round(c.accuracy || 0);
+      }
+      fetch(url, { cache: 'no-store' })
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+          if (d.status !== 'success') {
+            tampil('⚠️ ' + (d.message || 'Gagal mengambil kode.'), true);
+            return;
+          }
+          // Kunci sesi yang sama dipakai mode tamu supaya HP ini dikenali server.
+          try { localStorage.setItem('rr_s_' + d.kode, sesi); } catch (e) {}
+          location.replace(location.pathname + '?k=' + encodeURIComponent(d.kode) +
+            (d.rumah ? '&r=' + encodeURIComponent(d.rumah) : ''));
+        })
+        .catch(function () {
+          tampil('📡 Tidak bisa terhubung. Periksa koneksi internet Anda.', true);
+        });
+    });
+  }
+
+  btn.onclick = minta;
+  minta();
 })();
 
 // ============================================================
