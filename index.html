@@ -204,11 +204,20 @@ function cekSiap() {
 map.fitBounds(bounds);
 map.setMinZoom(17);
 
-window.addEventListener('resize', function () {
+// Susun ulang peta setiap kali ukuran layar WebViewer berubah
+var ukuranTerakhir = '';
+function pasUlang() {
+  var w = window.innerWidth, h = window.innerHeight;
+  if (!w || !h) return;                       // masih tersembunyi
+  if (w + 'x' + h === ukuranTerakhir) return; // tidak ada perubahan
+  ukuranTerakhir = w + 'x' + h;
   sizeRotor();
   map.invalidateSize({ pan: false });
-  if (!u && !t) map.fitBounds(bounds);
-});
+  if (!u && !t) map.fitBounds(bounds, { reset: true });            // belum navigasi
+  else if (follow && u) map.setView(u.getLatLng(), map.getZoom(), { reset: true });
+}
+window.addEventListener('resize', pasUlang);
+setInterval(pasUlang, 300); // cadangan bila WebView tidak mengirim event resize
 
 var u=null, t=null, r=null, rConn=null;
 var userOutside = false;     // posisi pengguna sedang di luar area peta
