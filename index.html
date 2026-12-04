@@ -957,6 +957,42 @@ function kirimTitik(kode, sesi, rumah, lat, lon, acc) {
   var watchId = null, lastPush = 0, compassOn = false;
   var expired = false, deadline = 0, tickT = null, syncT = null;
 
+  // ---------- Layar tetap menyala selama navigasi ----------
+  // Memakai Screen Wake Lock API (perlu HTTPS; GitHub Pages sudah HTTPS).
+  // Browser melepas kunci ini sendiri bila tab disembunyikan / layar dikunci
+  // manual, jadi dipasang ulang otomatis saat tab terlihat lagi.
+  //   aktif  : saat tamu memilih rumah tujuan (choose)
+  //   lepas  : saat sampai di tujuan, atau saat kode akses habis
+  var wakeLock = null, wakeWant = false, wakePending = false, wakeWarned = false;
+  function wakeWarn(msg) {
+    if (wakeWarned) return;
+    wakeWarned = true;
+    // ditunda supaya tidak langsung tertimpa toast "Mencari lokasi Anda..."
+    setTimeout(function () { showToast(msg, 6000); }, 1500);
+  }
+  function acquireWake() {
+    if (!wakeWant || expired || wakeLock || wakePending || document.hidden) return;
+    if (!navigator.wakeLock || !navigator.wakeLock.request) {
+      wakeWarn('ℹ️ Browser ini tidak bisa menjaga layar tetap menyala.\nAtur "waktu layar mati" HP lebih lama selama navigasi.');
+      return;
+    }
+    wakePending = true;
+    navigator.wakeLock.request('screen').then(function (lock) {
+      wakePending = false;
+      if (!wakeWant || expired) { lock.release().catch(function () {}); return; } // keadaan berubah saat menunggu
+      wakeLock = lock;
+      lock.addEventListener('release', function () { if (wakeLock === lock) wakeLock = null; });
+    }).catch(function () {
+      wakePending = false;
+      wakeWarn('ℹ️ Layar tidak bisa dijaga tetap menyala (mungkin mode hemat baterai aktif).\nNonaktifkan hemat baterai atau atur "waktu layar mati" lebih lama.');
+    });
+  }
+  function releaseWake() {
+    wakeWant = false;
+    if (wakeLock) { var l = wakeLock; wakeLock = null; l.release().catch(function () {}); }
+  }
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) acquireWake(); });
+
   // ---------- Overlay ----------
   function showOverlay(title, msg, btnText, btnFn) {
     $('gTitle').textContent = title;
@@ -985,6 +1021,7 @@ function kirimTitik(kode, sesi, rumah, lat, lon, acc) {
     if (expired) return;
     expired = true;
     clearInterval(tickT); clearInterval(syncT);
+    releaseWake();
     if (watchId !== null && navigator.geolocation) { navigator.geolocation.clearWatch(watchId); watchId = null; }
     timerEl.textContent = '⏱ 00:00 - Waktu habis';
     timerEl.className = 'low';
@@ -1112,7 +1149,9 @@ function kirimTitik(kode, sesi, rumah, lat, lon, acc) {
     inputEl.blur();
     startCompass();
     startGeo();
+    wakeWant = true;  // sebelum push(): bila ternyata sudah di tujuan, push() melepasnya lagi
     if (pos) push(true); else showToast('📡 Mencari lokasi Anda...');
+    acquireWake();    // layar tetap menyala selama navigasi
   }
 
   function push(force) {
@@ -1127,6 +1166,7 @@ function kirimTitik(kode, sesi, rumah, lat, lon, acc) {
       arrived = true;
       showToast('🎉 Anda sudah sampai di tujuan.');
       try { navigator.vibrate && navigator.vibrate(300); } catch (e) {}
+      releaseWake();   // navigasi selesai: layar boleh mati normal lagi
     }
   }
 
