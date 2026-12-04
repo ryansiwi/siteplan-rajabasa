@@ -165,6 +165,7 @@ function loadData() {
       rumahData = data.rumah || [];
       globalJalanMap = data.jalan || {};
       roadGraph = buildGraph(globalJalanMap);
+      cekSiap();
       if (window.onDataReady) window.onDataReady();
     })
     .catch(function(err) { console.error("Gagal memuat data:", err); });
@@ -189,13 +190,24 @@ var siteBounds = L.latLngBounds(bounds); // dipakai HANYA untuk cek "masih di ar
 // maxBounds sengaja tidak dipakai: dengan peta berputar & selalu memusatkan
 // posisi user, batas itu membuat kamera tertahan saat user dekat tepi denah.
 var map=L.map('map',{zoomControl:false,attributionControl:false,dragging:false,touchZoom:'center',scrollWheelZoom:'center',doubleClickZoom:'center'});
-L.imageOverlay('https://raw.githubusercontent.com/ryansiwi/siteplan-rajabasa/main/Site_Plan.png',bounds).addTo(map);
+if (window.AppInventor) window.AppInventor.setWebViewString('');
+var denahSiap = false;
+var denah = L.imageOverlay('https://raw.githubusercontent.com/ryansiwi/siteplan-rajabasa/main/Site_Plan.png', bounds);
+denah.on('load', function () { denahSiap = true; cekSiap(); });
+denah.addTo(map);
+
+function cekSiap() {
+  if (denahSiap && roadGraph && window.AppInventor) {
+    window.AppInventor.setWebViewString('MAP_READY');
+  }
+}
 map.fitBounds(bounds);
 map.setMinZoom(17);
 
 window.addEventListener('resize', function () {
   sizeRotor();
   map.invalidateSize({ pan: false });
+  if (!u && !t) map.fitBounds(bounds);
 });
 
 var u=null, t=null, r=null, rConn=null;
