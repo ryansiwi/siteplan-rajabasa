@@ -99,21 +99,29 @@ var roadGraph = null; // dibangun sekali setelah data jalan selesai dimuat
 var INTERSECTION_THRESHOLD_M = 6;
 
 // Jarak (meter) maksimum dari posisi pengguna ke titik jalan terdekat agar
-// tetap dianggap "di lingkungan perumahan". Lebih jauh dari ini, rute tidak
-// dibentuk (sama seperti posisi di luar batas peta).
+// tetap dianggap "di lingkungan perumahan".
 var MAX_SNAP_DISTANCE_M = 40;
+
+// Panah ditempel ke jalan bila jaraknya masih wajar sebagai meleset GPS
+var SNAP_SHOW_MIN_M = 15;
+var SNAP_SHOW_MAX_M = 25;
+
+// KALIBRASI BANYAK TITIK
+//   gps  = bacaan HP asli (tanpa offset)
+//   peta = koordinat titik yang sama di sheet JALAN (angka sheet / 10000000)
+// Selama daftar ini kosong, dipakai offset tunggal seperti sebelumnya.
+var TITIK_KALIBRASI = [
+  // { gps: [-5.3400000, 105.2400000], peta: [-5.3401872, 105.2395500] },
+];
 
 // Pemilihan titik awal berdasarkan total biaya:
 //   biaya = SNAP_WEIGHT * jarak_ke_titik_jalan + panjang_rute_ke_tujuan
-// Naikkan SNAP_WEIGHT jika rute masih meloncat ke gang yang salah; turunkan
-// jika rute menolak mulai dari gang tempat pengguna benar-benar berada.
 var SNAP_WEIGHT = 2.5;
 var SNAP_CANDIDATE_EXTRA_M = 25; // kandidat titik awal: sampai (terdekat + ini)
 var GPS_WEAK_M = 30;             // akurasi GPS lebih buruk dari ini -> peringatan
 var AVOID_DEADEND_MARGIN_M = 20;
 
-// Jalan prioritas (pengali biaya jarak; <1 = diutamakan saat Dijkstra memilih
-// antar beberapa rute yang panjangnya mirip).
+// Jalan prioritas (pengali biaya jarak; <1 = diutamakan)
 var PRIORITY_ROADS = {
   'JL A UTAMA': 0.5,
   'JL 8 M UTAMA': 0.5
@@ -126,15 +134,11 @@ function roadFactor(road) {
   return f > 0 ? f : 1;
 }
 
-// Set true SEMENTARA saat uji coba di lapangan: setiap drawRoute() muncul
-// toast berisi jarak snap sebenarnya. Kembalikan ke false setelah selesai.
+// Set true SEMENTARA saat uji coba di lapangan
 var DEBUG_SNAP_DISTANCE = false;
 
-// Versi halaman + uji offset kalibrasi. Selama DEBUG_OFFSET = true, setiap kali
-// offset berubah muncul toast "v4 | offLat=... offLon=..." (sekaligus
-// membuktikan HP memuat versi terbaru, bukan cache). Set false setelah selesai.
-var APP_VER = 'v6';
-var DEBUG_OFFSET = false; // Set true untuk memunculkan alert pengaturan koordinat yang digunakan
+var APP_VER = 'v7';
+var DEBUG_OFFSET = false; // Set true untuk memunculkan info offset yang digunakan
 var lastOffLat = null, lastOffLon = null;
 
 // Notifikasi sendiri (pengganti alert, tidak memblokir navigasi berulang).
@@ -178,13 +182,13 @@ function sizeRotor() {
 sizeRotor();
 
 var bounds=[[-5.3442640,105.2391183],[-5.3394904,105.2434137]];
-var siteBounds = L.latLngBounds(bounds); // dipakai HANYA untuk cek "masih di area peta atau tidak", BUKAN untuk menentukan fokus kamera
+var siteBounds = L.latLngBounds(bounds); // dipakai HANYA untuk cek "masih di area peta atau tidak"
 // maxBounds sengaja tidak dipakai: dengan peta berputar & selalu memusatkan
 // posisi user, batas itu membuat kamera tertahan saat user dekat tepi denah.
 var map=L.map('map',{zoomControl:false,attributionControl:false,dragging:false,touchZoom:'center',scrollWheelZoom:'center',doubleClickZoom:'center'});
 L.imageOverlay('https://raw.githubusercontent.com/ryansiwi/siteplan-rajabasa/main/Site_Plan.png',bounds).addTo(map);
 map.fitBounds(bounds);
-map.setMinZoom(17); // pada zoom 17 seluruh denah sudah muat di layar HP; naikkan ke 18 bila ingin lebih rapat
+map.setMinZoom(17);
 
 window.addEventListener('resize', function () {
   sizeRotor();
@@ -205,11 +209,8 @@ function clearRoute() {
 
 // ------------------------------------------------------------
 // MODE KAMERA
-//   follow = true  : "mode navigasi" - kamera SELALU mengikuti posisi
-//                    pengguna (bukan rumah tujuan), peta berputar mengikuti
-//                    arah hadap (heading-up), geser manual dimatikan.
-//   follow = false : mode bebas (setelah tombol 🏠) - peta menghadap utara,
-//                    kamera diam, boleh digeser/zoom bebas.
+//   follow = true  : kamera mengikuti pengguna, peta berputar (heading-up)
+//   follow = false : mode bebas, peta menghadap utara, boleh digeser
 // ------------------------------------------------------------
 var follow = true;
 var NAV_ZOOM = 19;
@@ -325,7 +326,6 @@ function routeBearing(sub, lookM) {
 // Arah dari KOMPAS HP. Di Kodular, panggil dari
 // OrientationSensor1.OrientationChanged (hanya saat isNavigating):
 //   Web_Viewer1.EvaluateJS("setHeading(" & OrientationSensor1.Azimuth & ")")
-// Selama kompas aktif (< 3 detik terakhir), arah peta memakai kompas.
 var compassTime = 0;
 window.setHeading = function (deg) {
   deg = parseFloat(deg);
@@ -339,9 +339,7 @@ var haveHeading = false;
 var MOVE_MIN_M = 3;
 
 // ------------------------------------------------------------
-// GRAF JALAN - sama dengan versi non-rotasi (dead-end per titik, dll),
-// ditambah pengali PRIORITY_ROADS pada edge SEARAH JALAN (bukan pada
-// sambungan persimpangan, karena itu bukan "menyusuri" jalan tertentu).
+// GRAF JALAN
 // ------------------------------------------------------------
 function buildGraph(jalanMap) {
   var nodes = {};
@@ -421,10 +419,7 @@ function buildGraph(jalanMap) {
     }
   }
 
-  // Ekor buntu PER TITIK: titik sebelum persimpangan pertama dan sesudah
-  // persimpangan terakhir sebuah jalan adalah ekor buntu; titik di antaranya
-  // (atau tepat di persimpangan) tetap jalan tembus. Jalan yang tidak pernah
-  // berpotongan dianggap seluruhnya buntu (terisolasi).
+  // Ekor buntu PER TITIK
   for (var road in jalanMap) {
     var pts2 = jalanMap[road] || [];
     var idxList = roadIntersectIdx[road];
@@ -443,9 +438,7 @@ function buildGraph(jalanMap) {
   return { nodes: nodes, adj: adj, ids: ids };
 }
 
-// Cari node graf terdekat; dipakai untuk titik TUJUAN (titik awal memakai
-// pickStart() di bawah, yang mempertimbangkan biaya total, bukan sekadar
-// jarak terdekat).
+// Cari node graf terdekat; dipakai untuk titik TUJUAN
 function nearestNode(graph, lat, lon, roadFilter, avoidDeadEnd) {
   var ids = graph.ids;
   var restricted = !!roadFilter;
@@ -558,9 +551,7 @@ function pathLength(graph, path) {
   return s;
 }
 
-// Pilih titik awal dari TOTAL BIAYA, bukan sekadar yang terdekat. Ujung
-// gang buntu harus keluar lewat satu persimpangan, jadi biayanya membengkak
-// dan kalah - kecuali pengguna memang jelas ada di gang itu.
+// Pilih titik awal dari TOTAL BIAYA, bukan sekadar yang terdekat.
 function pickStart(graph, lat, lon, endId, acc) {
   var perKey = {};
   for (var i = 0; i < graph.ids.length; i++) {
@@ -590,13 +581,50 @@ function pickStart(graph, lat, lon, endId, acc) {
   return best;
 }
 
+// Titik terdekat pada ruas A-B
+function projectSeg(lat, lon, A, B) {
+  var k = Math.cos(lat * Math.PI / 180);
+  var dx = (B.lon - A.lon) * k, dy = B.lat - A.lat;
+  var len = dx * dx + dy * dy;
+  var f = len ? (((lon - A.lon) * k) * dx + (lat - A.lat) * dy) / len : 0;
+  f = Math.max(0, Math.min(1, f));
+  var pLat = A.lat + (B.lat - A.lat) * f;
+  var pLon = A.lon + (B.lon - A.lon) * f;
+  return { lat: pLat, lon: pLon, d: distMeters(lat, lon, pLat, pLon) };
+}
+
+// Cari titik tempel di awal rute (termasuk ruas tepat di sekitar titik awal)
+function snapToPath(graph, path, lat, lon) {
+  var best = null;
+  function cek(idA, idB, next) {
+    var p = projectSeg(lat, lon, graph.nodes[idA], graph.nodes[idB]);
+    if (!best || p.d < best.d) { p.next = next; best = p; }
+  }
+  (graph.adj[path[0]] || []).forEach(function (e) { cek(e.to, path[0], 0); });
+  for (var i = 0; i < Math.min(path.length - 1, 30); i++) cek(path[i], path[i + 1], i + 1);
+  if (!best) cek(path[0], path[0], 0);
+  return best;
+}
+
+// Offset gabungan dari titik kalibrasi (titik terdekat paling berpengaruh)
+function offsetArea(lat, lon) {
+  var total = 0, oLat = 0, oLon = 0;
+  TITIK_KALIBRASI.forEach(function (k) {
+    var d = Math.max(distMeters(lat, lon, k.gps[0], k.gps[1]), 5);
+    var w = 1 / (d * d);
+    total += w;
+    oLat += w * (k.peta[0] - k.gps[0]);
+    oLon += w * (k.peta[1] - k.gps[1]);
+  });
+  return total ? { lat: oLat / total, lon: oLon / total } : null;
+}
+
 // drawRoute(a, b, c, d, w, offLatIn, offLonIn, acc)
 //   a, b    = lat, lon posisi pengguna (sebelum offset)
 //   c, d    = lat, lon rumah tujuan
 //   w       = (opsional) nama jalan rumah tujuan
-//   offLatIn, offLonIn = (opsional) offset kalibrasi dari menu Setting Kodular
-//          (Tiny_DB1 "Lat"/"Lon"). Kalau kosong/tidak valid -> pakai
-//          offsetLat/offsetLon bawaan (mis. tamu web).
+//   offLatIn, offLonIn = (opsional) offset dari menu Setting Kodular;
+//             diabaikan bila TITIK_KALIBRASI sudah diisi
 //   acc     = (opsional, TERAKHIR) akurasi GPS dalam meter
 function drawRoute(a, b, c, d, w, offLatIn, offLonIn, acc) {
   try {
@@ -615,8 +643,10 @@ function drawRoute(a, b, c, d, w, offLatIn, offLonIn, acc) {
       }
     }
 
-    var latA = parseFloat(a) + offLat;
-    var lonA = parseFloat(b) + offLon;
+    var rawLat = parseFloat(a), rawLon = parseFloat(b);
+    var area = offsetArea(rawLat, rawLon);
+    var latA = rawLat + (area ? area.lat : offLat);
+    var lonA = rawLon + (area ? area.lon : offLon);
     // Penghalusan GPS ringan; lompatan > 25 m = reset.
     if (smLat === null || distMeters(smLat, smLon, latA, lonA) > 25) {
       smLat = latA; smLon = lonA;
@@ -654,14 +684,14 @@ function drawRoute(a, b, c, d, w, offLatIn, offLonIn, acc) {
     }
 
     if (!inside) {
-      // Di luar denah: tanpa rute, kamera fokus ke RUMAH TUJUAN dan terkunci di area peta.
+      // Di luar denah: tanpa rute, kamera fokus ke RUMAH TUJUAN
       clearRoute();
       if (!userOutside) showToast("⚠️ Posisi Anda di luar area peta perumahan.\nPeta difokuskan ke rumah tujuan.", 5000);
       userOutside = true;
       if (outsideFocusKey !== destKey) {
         outsideFocusKey = destKey;
-        setFollow(false);      // mode bebas + kunci batas
-        applyHeading(0);       // menghadap utara
+        setFollow(false);
+        applyHeading(0);
         map.setView([latB, lonB], 18, { animate: true });
       }
       return;
@@ -672,7 +702,7 @@ function drawRoute(a, b, c, d, w, offLatIn, offLonIn, acc) {
       userOutside = false;
       outsideFocusKey = null;
       lastDestKey = null;
-      isNewDest = true;   // memicu setFollow(true) + kamera ke posisi pengguna di bagian KAMERA
+      isNewDest = true;
     }
 
     if (!roadGraph || !roadGraph.ids || !roadGraph.ids.length) {
@@ -694,15 +724,28 @@ function drawRoute(a, b, c, d, w, offLatIn, offLonIn, acc) {
     var notes = [];
     var sub;
     if (start.path) {
-      sub = start.path.map(function (id) {
+      var snap = snapToPath(roadGraph, start.path, latA, lonA);
+      var batas = Math.min(SNAP_SHOW_MAX_M, Math.max(SNAP_SHOW_MIN_M, accM));
+      var menempel = snap.d <= batas;
+
+      sub = start.path.slice(menempel ? snap.next : 0).map(function (id) {
         var p = roadGraph.nodes[id];
         return [p.lat, p.lon];
       });
       sub.push([latB, lonB]);
-      var connPts = [[latA, lonA], sub[0]];
-      if (rConn) rConn.setLatLngs(connPts);
-      else rConn = L.polyline(connPts,
-        { color: '#666666', weight: 3, dashArray: '6,8', opacity: 0.9 }).addTo(map);
+
+      if (menempel) {
+        // pindahkan panah, awal rute, dan kamera ke jalan
+        latA = snap.lat; lonA = snap.lon;
+        if (u) u.setLatLng([latA, lonA]);
+        if (rConn) { map.removeLayer(rConn); rConn = null; }
+      } else {
+        // memang jauh dari jalan: posisi asli + garis putus-putus
+        var connPts = [[latA, lonA], sub[0]];
+        if (rConn) rConn.setLatLngs(connPts);
+        else rConn = L.polyline(connPts,
+          { color: '#666666', weight: 3, dashArray: '6,8', opacity: 0.9 }).addTo(map);
+      }
       sub.unshift([latA, lonA]);
     } else {
       if (rConn) { map.removeLayer(rConn); rConn = null; }
@@ -751,10 +794,6 @@ function drawRoute(a, b, c, d, w, offLatIn, offLonIn, acc) {
     }
 
     // ---------- KAMERA ----------
-    // SELALU mengikuti posisi PENGGUNA, bukan rumah tujuan - baik saat
-    // tujuan baru dipilih maupun selama navigasi berjalan. Tombol 🏠 di
-    // #ctrl tetap tersedia kalau pengguna MEMANG ingin melihat rumah
-    // tujuan secara manual (lihat handler btnTarget di atas).
     if (isNewDest) {
       lastDestKey = destKey;
       setFollow(true);
@@ -782,7 +821,7 @@ function bolehKirim(st, lat, lon, rumah) {
   st.t = now; st.lat = lat; st.lon = lon; st.tujuan = rumah;
   return true;
 }
-// Nama rumah dari koordinat tujuan yang sedang dirutekan (bukan dari isi kolom cari)
+// Nama rumah dari koordinat tujuan yang sedang dirutekan
 function namaRumah(lat, lon) {
   for (var i = 0; i < rumahData.length; i++) {
     var o = rumahData[i];
@@ -854,15 +893,6 @@ function kirimTitik(kode, sesi, rumah, lat, lon, acc) {
 // ============================================================
 // MODE TAMU WEB
 //   Aktif HANYA jika URL berisi ?k=KODE (atau ?kode=KODE).
-//   Tanpa parameter itu, halaman ini berperilaku persis seperti
-//   sebelumnya (dipakai WebViewer di aplikasi Kodular).
-//
-//   Pola waktu SAMA dengan layar Home_Tamu di Kodular:
-//     1) cekKodeTamu ke Apps Script -> dapat sisa_detik dari server
-//        (jam baru mulai saat tamu pertama kali memakai kode; kolom C).
-//     2) hitung mundur lokal tiap detik dari sisa_detik itu.
-//     3) sinkron ulang ke server tiap 30 detik / saat tab aktif kembali.
-//     4) habis / kode tidak valid -> layar "Akses Berakhir", GPS dimatikan.
 // ============================================================
 (function () {
   var qs = new URLSearchParams(location.search);
@@ -870,14 +900,12 @@ function kirimTitik(kode, sesi, rumah, lat, lon, acc) {
   if (!GUEST) return;
   document.body.classList.add('guest');
 
-  // Tujuan awal dari link/QR: ?k=KODE&r=BLOK%20A%20NO%20306 (atau &rumah=...).
-  // Setelah kode terverifikasi DAN data rumah termuat, rute langsung dibuat.
-  // Tamu tetap bisa mengganti tujuan lewat kolom cari seperti biasa.
+  // Tujuan awal dari link/QR: ?k=KODE&r=BLOK%20A%20NO%20306 (atau &rumah=...)
   var PRESET = (qs.get('r') || qs.get('rumah') || '').trim();
   var presetDone = false, verified = false, dataReady = false, consented = false;
   var jejak = {};
 
-  // ID sesi per kode & per browser (disimpan di localStorage supaya tetap sama saat halaman dibuka ulang)
+  // ID sesi per kode & per browser
   var SESI = (function () {
     var k = 'rr_s_' + GUEST, v = null;
     try { v = localStorage.getItem(k); } catch (e) {}
@@ -888,7 +916,7 @@ function kirimTitik(kode, sesi, rumah, lat, lon, acc) {
     }
     return v;
   })();
-   
+
   var $ = function (id) { return document.getElementById(id); };
   var timerEl = $('gTimer'), inputEl = $('gInput'), goEl = $('gGo'), listEl = $('gList');
   var houses = {}, houseKeys = [];
@@ -958,7 +986,6 @@ function kirimTitik(kode, sesi, rumah, lat, lon, acc) {
       })
       .catch(function () {
         if (first) showOverlay('📡 Tidak bisa terhubung', 'Periksa koneksi internet Anda.', 'Coba lagi', function () { verify(true); });
-        // sinkron ulang gagal: biarkan hitung mundur lokal jalan terus
       });
   }
   document.addEventListener('visibilitychange', function () {
@@ -999,7 +1026,7 @@ function kirimTitik(kode, sesi, rumah, lat, lon, acc) {
   }
   if (roadGraph) window.onDataReady();
 
-     // ---------- Pemberitahuan & pencatatan jejak ----------
+  // ---------- Pemberitahuan & pencatatan jejak ----------
   function mintaPersetujuan() {
     var kunci = 'rr_ok_' + GUEST, sudah = false;
     try { sudah = localStorage.getItem(kunci) === '1'; } catch (e) {}
@@ -1061,7 +1088,8 @@ function kirimTitik(kode, sesi, rumah, lat, lon, acc) {
     if (!force && now - lastPush < 1000) return;
     lastPush = now;
     drawRoute(pos.lat, pos.lon, dest.lat, dest.lon, dest.road, null, null, pos.acc);
-    var d = distMeters(pos.lat + offsetLat, pos.lon + offsetLon, dest.lat, dest.lon);
+    var area = offsetArea(pos.lat, pos.lon);
+    var d = distMeters(pos.lat + (area ? area.lat : offsetLat), pos.lon + (area ? area.lon : offsetLon), dest.lat, dest.lon);
     if (d < 15 && !arrived) {
       arrived = true;
       showToast('🎉 Anda sudah sampai di tujuan.');
@@ -1082,7 +1110,7 @@ function kirimTitik(kode, sesi, rumah, lat, lon, acc) {
     }, { enableHighAccuracy: true, maximumAge: 1000, timeout: 20000 });
   }
 
-  // Kompas HP -> setHeading() (sama seperti OrientationChanged di Kodular)
+  // Kompas HP -> setHeading()
   function onOrient(e) {
     var h = null;
     if (typeof e.webkitCompassHeading === 'number') h = e.webkitCompassHeading;          // iOS
@@ -1099,8 +1127,6 @@ function kirimTitik(kode, sesi, rumah, lat, lon, acc) {
     };
     var DOE = window.DeviceOrientationEvent;
     if (DOE && typeof DOE.requestPermission === 'function') {   // iOS: wajib dari sentuhan pengguna
-      // Tanpa sentuhan (mis. tujuan otomatis dari QR) iOS menolak; compassOn
-      // dikembalikan false supaya ditekan "Cari" nanti dicoba lagi.
       DOE.requestPermission().then(function (s) { if (s === 'granted') bind(); else compassOn = false; }).catch(function () { compassOn = false; });
     } else bind();
   }
